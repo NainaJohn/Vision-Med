@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Medicine Scanner - VisionMed</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: Arial, sans-serif; background: #f5f5f5; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { color: #333; margin-bottom: 30px; font-size: 28px; }
+        .section { margin-bottom: 30px; }
+        #camera-feed { width: 100%; max-width: 500px; border: 3px solid #4CAF50; border-radius: 8px; background: #000; display: none; }
+        canvas { display: none; }
+        .button-group { display: flex; flex-direction: column; gap: 15px; }
+        button { 
+            padding: 18px; font-size: 18px; border: none; border-radius: 8px; cursor: pointer; 
+            font-weight: bold; transition: all 0.3s; min-height: 60px;
+        }
+        .btn-primary { background: #4CAF50; color: white; }
+        .btn-primary:hover { background: #45a049; transform: scale(1.02); }
+        .btn-primary:active { background: #3d8b40; }
+        .btn-secondary { background: #2196F3; color: white; }
+        .btn-secondary:hover { background: #0b7dda; }
+        .btn-danger { background: #f44336; color: white; }
+        .btn-danger:hover { background: #da190b; }
+        #upload-input { display: none; }
+        .result { margin-top: 20px; padding: 20px; border-radius: 8px; display: none; font-size: 18px; }
+        .result.success { background: #d4edda; color: #155724; border: 2px solid #28a745; }
+        .result.error { background: #f8d7da; color: #721c24; border: 2px solid #f5c6cb; }
+        .result.pending { background: #fff3cd; color: #856404; border: 2px solid #ffeaa7; }
+        .status { text-align: center; margin: 15px 0; font-size: 16px; color: #666; }
+        .spinner { display: inline-block; width: 20px; height: 20px; border: 3px solid #f3f3f3; border-top: 3px solid #4CAF50; border-radius: 50%; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔍 Medicine Scanner</h1>
+        
+        <div class="section">
+            <h2 style="font-size: 20px; margin-bottom: 15px;">Capture or Upload Medicine Image</h2>
+            <div class="button-group">
+                <button class="btn-primary" id="btn-camera" onclick="startCamera()">📷 Start Camera</button>
+                <button class="btn-secondary" id="btn-upload" onclick="document.getElementById('upload-input').click()">📁 Upload Image</button>
+            </div>
+            <input type="file" id="upload-input" accept="image/*" onchange="handleUpload(event)">
+        </div>
+
+        <div class="section" id="camera-section" style="display: none;">
+            <video id="camera-feed" autoplay playsinline></video>
+            <div class="button-group" style="margin-top: 15px;">
+                <button class="btn-primary" id="btn-capture" onclick="captureImage()">📸 Capture Image</button>
+                <button class="btn-danger" onclick="stopCamera()">❌ Stop Camera</button>
+            </div>
+        </div>
+
+        <div class="status" id="status"></div>
+        <div class="result" id="result"></div>
+    </div>
+
+    <canvas id="canvas" width="500" height="375"></canvas>
+
+    <script>
+        let stream = null;
+
+        async function startCamera() {
+            try {
+                const video = document.getElementById('camera-feed');
+                stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+                video.srcObject = stream;
+                document.getElementById('camera-section').style.display = 'block';
+                document.getElementById('btn-camera').style.display = 'none';
+                document.getElementById('btn-upload').style.display = 'none';
+            } catch (error) {
+                showResult('Camera access denied. Use upload instead.', 'error');
+                console.error(error);
+            }
+        }
+
+        function stopCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                document.getElementById('camera-section').style.display = 'none';
+                document.getElementById('btn-camera').style.display = 'block';
+                document.getElementById('btn-upload').style.display = 'block';
+            }
+        }
+
+        function captureImage() {
+            const video = document.getElementById('camera-feed');
+            const canvas = document.getElementById('canvas');
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imageData = canvas.toDataURL('image/jpeg');
+            processImage(imageData);
+            stopCamera();
+        }
+
+        function handleUpload(event) {
+            const file = event.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = (e) => processImage(e.target.result);
+                reader.readAsDataURL(file);
+            }
+        }
+
+        async function processImage(imageData) {
+            showStatus('Processing image...', true);
+            try {
+                const response = await fetch('/scan', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ image: imageData })
+                });
+                const data = await response.json();
+                
+                if (data.status === 'success') {
+                    showResult(`✅ ${data.message}\nMedicine: <strong>${data.medicine}</strong>`, 'success');
+                    speak(`Correct. Medicine identified as ${data.medicine}`);
+                } else if (data.status === 'warning') {
+                    showResult(`⚠️ ${data.message}\nDetected: <strong>${data.detected}</strong>`, 'error');
+                    speak(`Warning. Could not verify medicine. Detected text: ${data.detected}`);
+                } else {
+                    showResult(`❌ ${data.message}`, 'error');
+                    speak('Error. Could not process image.');
+                }
+            } catch (error) {
+                showResult('Error processing image.', 'error');
+                console.error(error);
+            }
+        }
+
+        function showStatus(message, isLoading = false) {
+            const status = document.getElementById('status');
+            status.innerHTML = isLoading ? `<div class="spinner"></div> ${message}` : message;
+        }
+
+        function showResult(message, type) {
+            const result = document.getElementById('result');
+            result.innerHTML = message;
+            result.className = `result ${type}`;
+            result.style.display = 'block';
+            showStatus('');
+        }
+
+        function speak(text) {
+            if ('speechSynthesis' in window) {
+                const utterance = new SpeechSynthesisUtterance(text);
+                utterance.rate = 0.9;
+                speechSynthesis.speak(utterance);
+            }
+        }
+    </script>
+</body>
+</html>
